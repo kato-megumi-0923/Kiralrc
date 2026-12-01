@@ -75,6 +75,43 @@ def test_ki3_restore_sustain_extends_compressed_long_vowel():
     assert fixed[0].end == pytest.approx(5.26, abs=0.05)
 
 
+def test_english_word_timing_is_not_a_wall_collision():
+    words = ("Over ", "and ", "over ", "again")
+    chars = [(char, float(i)) for i, word in enumerate(words) for char in word]
+    lrc = fmt.Lrc(lines=[fmt.Line(0.0, "".join(words), chars, end=4.0)])
+    assert pipeline._jp_wall_collision_ratio(lrc, word_timed=True) == (0, 1)
+
+
+def test_restore_sustain_respects_the_selected_occurrence_end():
+    env = np.full(300, 0.12, dtype=np.float32)
+    row = fmt.Line(1.0, "Hold", [("Hold", 1.0)], end=1.5)
+    jp.restore_sustain([row], env, total=6.0, end_limits={id(row): 2.2})
+    assert row.end == pytest.approx(2.2, abs=0.02)
+
+
+def test_compressed_english_reference_recovers_local_chorus_without_adding_rows():
+    lines = [
+        (49.237, "Every shalalala every wo'wo"),
+        (52.240, "Still shines"),
+        (56.004, "Every shing-a-ling-a-ling"),
+        (64.354, "That they're starting to sing"),
+    ]
+    ends = dict(zip(lines, (50.600, 55.940, 58.928, 67.180)))
+    segments = [
+        {"start": 49.14, "end": 52.1, "text": "Every sha-la-la-la"},
+        {"start": 52.1, "end": 55.52, "text": "Every whoa-oh-oh-oh"},
+        {"start": 55.52, "end": 56.8, "text": "Still shines"},
+        {"start": 60.7, "end": 64.02, "text": "Every shing-a-ling-a-ling"},
+        {"start": 64.02, "end": 66.54, "text": "That they're starting to sing"},
+    ]
+    repaired, new_ends, count = pipeline._repair_compressed_english_reference(lines, ends, segments)
+
+    assert count == 3
+    assert repaired == [(start, row[1]) for row, start in zip(lines, (49.14, 55.52, 60.7, 64.354))]
+    assert new_ends[repaired[0]] == 55.52
+    assert new_ends[repaired[-1]] == ends[lines[-1]]
+
+
 def test_ki4_batch_align_and_scan_library(tmp_path, monkeypatch):
     """KI-4：批量扫描与补齐，已存在逐字跳过、无主唱跳过、单首异常不中断。"""
     # 1) 已有逐字 LRC

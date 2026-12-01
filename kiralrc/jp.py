@@ -396,7 +396,8 @@ def place_segment_chars(text: str, words: list[dict],
 
 def restore_sustain(rows: list[fmt.Line], env: np.ndarray, hop: float = 0.02,
                     total: float | None = None,
-                    max_gap_sec: float = 0.16) -> list[fmt.Line]:
+                    max_gap_sec: float = 0.16,
+                    end_limits: dict[int, float] | None = None) -> list[fmt.Line]:
     """用人声轨 RMS 能量包络恢复被 wav2vec2 压扁的长拖腔（KI-3）。
 
     若行尾之后人声能量仍持续高于该句主唱阈值（允许短于 max_gap_sec 的颤音低谷），
@@ -412,6 +413,8 @@ def restore_sustain(rows: list[fmt.Line], env: np.ndarray, hop: float = 0.02,
         if not ln.chars:
             continue
         cap = (rows[i + 1].start - 0.04) if i + 1 < len(rows) else dur
+        if end_limits and id(ln) in end_limits:
+            cap = min(cap, end_limits[id(ln)])
         cur_end = ln.end if ln.end is not None else (ln.chars[-1][1] + 0.1)
         if cap <= cur_end + 0.05:
             continue
@@ -600,6 +603,7 @@ def _align_en_mms_lyrics(
     device: str = "cuda",
     en_granularity: str | None = None,
     reference_ends: dict[tuple[float, str], float] | None = None,
+    end_limits: dict[int, float] | None = None,
 ) -> list[fmt.Line]:
     """使用 hcX02/echora-mms-300m-multilingual-lyrics-forced-aligner（多语歌声歌词专精模型）做英文及多语种逐字/逐词对齐。"""
     import math
@@ -677,10 +681,20 @@ def _align_en_mms_lyrics(
         seg_end_t = au.protect_reference_end(seg_end_t, ref_end, t0, nxt, dur)
         f0 = max(0, int(seg_start / frame_dur))
         f1 = min(em_full.shape[1], int(math.ceil(seg_end_t / frame_dur)))
+        token_count = len(rom_chars) + sum(x == y for x, y in zip(rom_chars, rom_chars[1:]))
+        min_frames = token_count + 3
+        tail_limit = None
+        if ref_end is not None and t0 < ref_end <= min(nxt, dur):
+            # 有明确句尾时，只在该次演唱的参考窗口内找词，避免对齐到后面的重复和声。
+            ref_f0 = max(f0, int(max(0.0, t0 - 0.18) / frame_dur))
+            ref_f1 = min(f1, int(min(nxt, dur, ref_end + 0.10) / frame_dur))
+            if ref_f1 - ref_f0 > min_frames:
+                f0, f1 = ref_f0, ref_f1
+                tail_limit = ref_end + 0.10
         em = em_full[:, f0:f1, :]
         win_t0 = f0 * frame_dur
 
-        if em.shape[1] <= len(rom_chars) + 3:
+        if em.shape[1] <= min_frames:
             continue
         # 英文快歌/说唱词密，通配符惩罚设为 -5.0，防止把真实的短句首尾词吞掉
         star_id = em.shape[-1]
@@ -724,7 +738,10 @@ def _align_en_mms_lyrics(
                 placed.append((ch, last_end))
 
         end_t = max(last_end, placed[-1][1] + 0.08)
-        rows.append(fmt.Line(placed[0][1], text, placed, round(end_t, 3)))
+        row = fmt.Line(placed[0][1], text, placed, round(end_t, 3))
+        rows.append(row)
+        if tail_limit is not None and end_limits is not None:
+            end_limits[id(row)] = tail_limit
 
     return rows
 
@@ -740,12 +757,14 @@ def align_lines(vocal_wav: str, lines: list[tuple[float, str]], lang: str = "ja"
     dur = total or len(audio) / 16000
 
     # 日语走 NextFire 日语卡拉 OK 歌声模型；英文及其它多语种统一走 Echora-300M 多语歌词歌声模型
+    end_limits: dict[int, float] = {}
     if lang == "ja":
         rows = _align_ja_mms_karaoke(audio, lines, dur, device=device, reference_ends=reference_ends)
         by_tag = "[by:MMS 日语歌声逐字]"
     else:
         rows = _align_en_mms_lyrics(audio, lines, dur, device=device,
-                                   en_granularity=en_granularity, reference_ends=reference_ends)
+                                   en_granularity=en_granularity, reference_ends=reference_ends,
+                                   end_limits=end_limits)
         by_tag = "[by:MMS 英文歌声逐字]" if lang == "en" else f"[by:MMS 多语歌声逐字 ({lang})]"
 
     if rows:
@@ -754,6 +773,6 @@ def align_lines(vocal_wav: str, lines: list[tuple[float, str]], lang: str = "ja"
             restore_long_vowel = bool(config.opt("restore_long_vowel", True))
         if restore_long_vowel:
             env = au.rms_envelope(audio, sr=16000, hop=0.02)
-            rows = restore_sustain(rows, env, hop=0.02, total=dur)
+            rows = restore_sustain(rows, env, hop=0.02, total=dur, end_limits=end_limits)
             rows = _clamp_rows(rows)
     return fmt.Lrc([by_tag], rows)

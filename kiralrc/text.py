@@ -13,6 +13,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
+from . import format as fmt
 from . import ncm163
 from .ratelimit import RateLimited
 
@@ -1028,14 +1029,16 @@ def _is_translation_pair(prev_text: str, cur_text: str, dt: float) -> bool:
         return True
     k1 = _script_kind(prev_text)
     k2 = _script_kind(cur_text)
-    # 外文原词 + 中文译文（最常见双语 LRC）
-    if k1 in ("ja", "ko", "latin") and k2 == "zh":
+    # 英文副歌的中文译文可能保留大量拉丁拟声词，如「每一句sha-la-la-la」。
+    if k1 == "latin" and not HAN.search(prev_text) and k2 in ("zh", "latin") and HAN.search(cur_text):
+        return True
+    if k1 in ("ja", "ko") and k2 == "zh":
         return True
     # 日/韩原词 + 罗马音或英译
     if k1 in ("ja", "ko") and k2 == "latin":
         return True
     # 中文原词 + 英文译文仅在严格同时间戳时视为译文
-    if k1 == "zh" and k2 == "latin" and dt <= 0.005:
+    if k1 == "zh" and k2 == "latin" and not HAN.search(cur_text) and dt <= 0.005:
         return True
     return False
 
@@ -1049,20 +1052,30 @@ def lines_with_translations(
     网易云 / 双语 LRC 中「原词 + 译文」共用同一个时间戳；对齐时只用原词，
     输出逐字 LRC 时再把译文按对齐后的行首时间戳贴回。
     """
-    from . import format as fmt
+    orig, trans = split_lrc_translations(fmt.parse(text), dup_tol)
+    return [(line.start, line.text.strip()) for line in orig], trans
 
-    orig: list[tuple[float, str]] = []
+
+def split_lrc_translations(
+    lrc: fmt.Lrc, dup_tol: float = 0.06
+) -> tuple[list[fmt.Line], list[list[str]]]:
+    """拆分原词和译文，保留原词的逐字时间戳。"""
+    orig: list[fmt.Line] = []
     trans: list[list[str]] = []
-    for ln in fmt.parse(text).lines:
+    aligned = any(tag.lower() == "[kiralrc:aligned]" for tag in lrc.metas)
+    for ln in lrc.lines:
         t = ln.text.strip()
         if not t or CREDIT_RE.match(t):
             continue
         if orig:
-            dt = abs(ln.start - orig[-1][0])
-            if dt < dup_tol and _is_translation_pair(orig[-1][1], t, dt):
+            dt = abs(ln.start - orig[-1].start)
+            # 旧对齐产物可能同时保存了正确的译文和同文的逐字副本。
+            if aligned and ln.enhanced and t in trans[-1]:
+                continue
+            if dt < dup_tol and _is_translation_pair(orig[-1].text.strip(), t, dt):
                 trans[-1].append(t)
                 continue
-        orig.append((ln.start, t))
+        orig.append(ln)
         trans.append([])
     return orig, trans
 

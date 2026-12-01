@@ -2,6 +2,7 @@
 
 import json
 
+from kiralrc import format as fmt
 from kiralrc import text as tx
 
 
@@ -373,7 +374,6 @@ def test_fetch_missing_translations_fallback_on_mismatch_timeout_and_explicit_id
 
 
 def test_attach_translations_skips_dropped_duplicate_occurrence():
-    from kiralrc import format as fmt
     from kiralrc import pipeline as pl
 
     ref_body = (
@@ -409,3 +409,46 @@ def test_lines_with_translations_keeps_close_same_language_lines():
     assert len(orig_bi) == 1
     assert orig_bi[0][1] == "君のことが好き"
     assert trans_bi == [["我喜欢你"]]
+
+    # 夹着英文拟声词的中文译文（拉丁字母数 > 汉字数）仍应识别为译文。
+    lrc_mixed_tr = "[00:10.000]Whoa-oh-oh, hold my hand\n[00:10.000]Whoa-oh-oh 牵起我的手\n"
+    orig_mix, trans_mix = tx.lines_with_translations(lrc_mixed_tr)
+    assert orig_mix == [(10.0, "Whoa-oh-oh, hold my hand")]
+    assert trans_mix == [["Whoa-oh-oh 牵起我的手"]]
+
+
+
+def test_lines_with_translations_recognizes_chinese_with_latin_refrain():
+    body = "[00:10.000]Every shalalala every wo-wo\n[00:10.040]每一句sha-la-la-la每一句wo-wo\n"
+    orig, trans = tx.lines_with_translations(body)
+    assert orig == [(10.0, "Every shalalala every wo-wo")]
+    assert trans == [["每一句sha-la-la-la每一句wo-wo"]]
+
+
+def test_lines_with_translations_keeps_adjacent_mixed_lyrics():
+    for prev, cur in (
+        ("继续 sing this song", "下一句中文"),
+        ("继续唱这一句 oh", "下一句 sha-la-la-la"),
+        ("Every shalalala", "歌を歌う sha-la-la-la"),
+        ("Every shalalala", "歌 노래 sha-la-la-la"),
+    ):
+        body = f"[00:10.000]{prev}\n[00:10.000]{cur}\n"
+        orig, trans = tx.lines_with_translations(body)
+        assert [line for _, line in orig] == [prev, cur]
+        assert trans == [[], []]
+
+
+
+def test_realign_ignores_enhanced_copy_of_an_already_paired_translation():
+    body = (
+        "[kiralrc:aligned]\n"
+        "[00:10.000]<00:10.000>Every <00:10.500>shing-a-ling<00:12.000>\n"
+        "[00:10.000]每一句shing-a-ling\n"
+        "[00:12.300]<00:12.300>每一句<00:12.500>shing-a-ling<00:15.000>\n"
+        "[00:15.500]<00:15.500>That <00:16.000>they're singing<00:17.000>\n"
+    )
+    orig, trans = tx.split_lrc_translations(fmt.parse(body))
+    assert [line.text for line in orig] == ["Every shing-a-ling", "That they're singing"]
+    assert all(line.enhanced for line in orig)
+    assert trans == [["每一句shing-a-ling"], []]
+    assert tx.lines_with_times(body) == [(10.0, orig[0].text), (15.5, orig[1].text)]

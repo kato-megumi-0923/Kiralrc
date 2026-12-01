@@ -10,6 +10,7 @@
 from __future__ import annotations
 
 import concurrent.futures
+import difflib
 import hashlib
 import json
 import re
@@ -216,11 +217,8 @@ def _transfer_enhanced_lrc(ref_path: Path, vocals: Path, total: float) -> tuple[
     act_th = max(0.02, p80 * 0.20)
     voc_act = (env >= act_th).astype(np.float32)
 
-    src = fmt.parse(Path(ref_path).read_text(encoding="utf-8-sig"))
-    src_lines = [
-        ln for ln in src.lines
-        if ln.text.strip() and not tx.CREDIT_RE.match(ln.text.strip())
-    ]
+    src = fmt.parse(str(ref_path))
+    src_lines, _ = tx.split_lrc_translations(src)
 
     # 先清理每句的合理有效时间跨度（去掉 YRC 常见首字吃 5s 前奏 / 末字吃 18s 间奏）
     clean_spans: list[tuple[float, float]] = []
@@ -343,21 +341,21 @@ def _transfer_enhanced_lrc(ref_path: Path, vocals: Path, total: float) -> tuple[
     return fmt.Lrc([], out_lines), f"原唱逐字模板迁移 (全局偏移 {global_shift:+.2f}s，{len(out_lines)} 行)"
 
 
-def _jp_wall_collision_ratio(lrc: fmt.Lrc) -> tuple[int, int]:
+def _jp_wall_collision_ratio(lrc: fmt.Lrc, *, word_timed: bool = False) -> tuple[int, int]:
     """检测非中文逐字 LRC 是否因参考时间戳整体偏早/失配（如 CD 版 LRC 配 Live 版音频）
     导致大量句子尾部多字被挤扁在切片右边界（<=60ms）。"""
     hit = 0
     total = 0
     for ln in lrc.lines:
-        cs = [(ch, t) for ch, t in (ln.chars or []) if ch.strip()]
-        if len(cs) < 4:
+        starts = [t for ch, t in ln.chars if ch.strip()]
+        if word_timed:
+            # 英文按词对齐时，每个词的字母共用一个时间戳。
+            starts = list(dict.fromkeys(starts))
+        if len(starts) < 4:
             continue
         total += 1
-        end_t = ln.end if ln.end is not None else cs[-1][1] + 0.1
-        durs = [
-            (cs[i + 1][1] if i + 1 < len(cs) else end_t) - cs[i][1]
-            for i in range(len(cs))
-        ]
+        end_t = ln.end if ln.end is not None else starts[-1] + 0.1
+        durs = [b - a for a, b in zip(starts, starts[1:] + [end_t])]
         # 末尾 4 字中至少 2 字被挤成 <= 65ms（不含末字被 restore_sustain 拉长的情况）
         tail_durs = durs[-4:-1] if len(durs) >= 4 else durs[-3:]
         if sum(1 for d in tail_durs if d <= 0.065) >= 2:
@@ -396,6 +394,61 @@ def _norm_lyric_key(s: str) -> str:
     """归一化歌词键：去掉【合】/【歌手】标签、空白与标点差异，提升译文匹配率。"""
     s = re.sub(r"【[^】]*】", "", s)
     return _KEY_PUNCT_RE.sub("", s).strip().lower()
+
+
+def _compressed_english_reference(text: str, start: float, end: float) -> bool:
+    words = re.findall(r"[A-Za-z]+(?:['’-][A-Za-z]+)*", text)
+    return len(words) >= 4 and end - start < 0.45 * len(words)
+
+
+def _repair_compressed_english_reference(
+    lines: list[tuple[float, str]],
+    ends: dict[tuple[float, str], float],
+    segments: list[dict],
+) -> tuple[list[tuple[float, str]], dict[tuple[float, str], float], int]:
+    """用附近同文的 ASR 片段替换挤扁的参考句和被挤到其内部的后续句。"""
+    phrases = [(float(s["start"]), float(s["end"]), _norm_lyric_key(s["text"])) for s in segments]
+    repaired = []
+    repaired_ends = dict(ends)
+    repaired_until = -1.0
+    count = 0
+    for row in lines:
+        start, text = row
+        end = ends.get(row)
+        displaced = start < repaired_until - 0.25
+        if displaced or (end is not None and _compressed_english_reference(text, start, end)):
+            key = _norm_lyric_key(text)
+            earliest = max(start - 1.5, repaired_until - 0.06)
+            if repaired:
+                earliest = max(earliest, repaired[-1][0] + 0.05)
+            candidates = []
+            for i, (head, tail, phrase) in enumerate(phrases):
+                if not earliest <= head <= start + 6.0 or head >= tail:
+                    continue
+                choices = [(tail, phrase)]
+                if i + 1 < len(phrases):
+                    next_head, next_tail, next_phrase = phrases[i + 1]
+                    if 0 <= next_head - tail < 0.65:
+                        choices.append((next_tail, phrase + next_phrase))
+                for candidate_end, candidate_text in choices:
+                    score = difflib.SequenceMatcher(None, key, candidate_text, autojunk=False).ratio()
+                    if score >= 0.80 and (displaced or candidate_end > end + 0.60):
+                        candidates.append((score - 0.025 * abs(head - start), head, candidate_end))
+            if candidates:
+                _, head, tail = max(candidates)
+                if displaced and end is not None:
+                    # ASR 的尾部可能截掉长音，保留参考原有时长作为有限补偿。
+                    tail = max(tail, min(tail + 2.5, head + (end - start)))
+                start, end = head, tail
+                repaired_ends.pop(row, None)
+                row = (start, text)
+                repaired_ends[row] = end
+                repaired_until = end
+                count += 1
+        repaired.append(row)
+    if any(a[0] >= b[0] for a, b in zip(repaired, repaired[1:])):
+        return lines, ends, 0
+    return repaired, repaired_ends, count
 
 
 def _build_trans_map_from_text(body: str) -> dict[str, list[list[str]]]:
@@ -952,6 +1005,28 @@ def make_lrc(audio_path: str | Path, ref: str | Path | None = None, lang: str = 
     else:
         from . import jp
 
+        if lang == "en" and reference_ends and any(
+            _compressed_english_reference(text, start, end)
+            for (start, text), end in reference_ends.items()
+        ):
+            from . import asr
+
+            asr_cache = cache / "asr.json"
+            try:
+                segments = json.loads(asr_cache.read_text(encoding="utf-8"))["segments"]
+            except (OSError, ValueError, KeyError, TypeError):
+                segments = []
+            if not segments:
+                emit(5, "核对挤压的英文参考时间", "人声 ASR")
+                words, segments, asr_duration = asr.transcribe(au.decode(vocals, 16000), lang=lang)
+                asr_cache.write_text(
+                    json.dumps({"words": words, "segments": segments, "duration": asr_duration}, ensure_ascii=False),
+                    encoding="utf-8",
+                )
+            rough, reference_ends, corrected = _repair_compressed_english_reference(rough, reference_ends, segments)
+            if corrected:
+                note += f" | 修正 {corrected} 处英文参考句时间"
+
         stage_lbl = "MMS 日语歌声" if lang == "ja" else ("MMS 英文歌声" if lang == "en" else f"MMS 多语歌声 ({lang})")
         emit(5, f"{stage_lbl} 逐句对齐", f"{len(rough)} 句")
         lrc = jp.align_lines(str(vocals), rough, lang=lang, total=total,
@@ -959,7 +1034,8 @@ def make_lrc(audio_path: str | Path, ref: str | Path | None = None, lang: str = 
                              restore_long_vowel=restore_long_vowel,
                              reference_ends=reference_ends)
         if used_ref_times:
-            col_hit, col_tot = _jp_wall_collision_ratio(lrc)
+            word_timed = lang != "ja" and (en_granularity or config.opt("en_granularity", "word")) == "word"
+            col_hit, col_tot = _jp_wall_collision_ratio(lrc, word_timed=word_timed)
             if col_tot >= 6 and (col_hit / col_tot) >= 0.30:
                 emit(5, "参考时间戳失配，自动 ASR 重定位", f"{col_hit}/{col_tot} 句尾部被截断挤扁")
                 from . import asr
