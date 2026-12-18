@@ -74,7 +74,7 @@ func (a *app) view(c *ui.Context) {
 			// Keyed by a.page so Cloudy's pageMotion animates every page transition smoothly.
 			// Non-editor scrollable pages start below the 46px titlebar strip so scrolled content never overlaps _ □ ×.
 			editorFull := a.page == pageEditor && a.edFile != "" && len(a.edLines) > 0
-			showEnvBanner := !a.settingsOpen && a.envChecked && !a.envInfo.Ready && !editorFull
+			showEnvBanner := !a.settingsOpen && a.envChecked && !a.envInfo.Ready && !editorFull && !a.envBannerDismissed
 			const (
 				envBannerGapTop = 4
 				envBannerHeight = 44
@@ -126,6 +126,18 @@ func (a *app) view(c *ui.Context) {
 					}
 					if pillButton(c.Key("env-banner-go"), nil, btnTxt, p.accent, p.onAccent).Clicked() {
 						a.openSettings(settingsRuntime)
+					}
+					closeBtn := ui.ButtonBase(c.Key("env-banner-close")).Size(26, 26).Radius(999).Center().
+						Label("关闭环境提示，不再显示").FocusRing(false)
+					if closeBtn.Hovered() {
+						closeBtn.Background(p.warn.Alpha(0.12))
+					}
+					closeBtn.Children(func() {
+						ui.Icon(c, iconX).Size(12, 12).TextColor(p.warn)
+					})
+					if closeBtn.Clicked() {
+						a.envBannerDismissed = true
+						a.savePrefs()
 					}
 				})
 			}

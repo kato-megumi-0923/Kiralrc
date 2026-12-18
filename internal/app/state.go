@@ -393,6 +393,7 @@ type app struct {
 	setCustomPython       string
 	envInfo               pythonEnvInfo
 	envChecked            bool
+	envBannerDismissed    bool // 用户手动关闭了顶部环境提示横幅（持久化，不再打扰）
 	envInstalling         bool
 	envInstallLog         string
 	setScroll             ui.ScrollState
@@ -406,24 +407,25 @@ type app struct {
 }
 
 type userPrefs struct {
-	QueueConcurrency int      `json:"queue_concurrency"`
-	QueueKeepGoing   *bool    `json:"queue_keep_going,omitempty"`
-	LibFolders       []string `json:"lib_folders,omitempty"`
-	Appearance       int      `json:"appearance"`
-	AccentID         string   `json:"accent_id,omitempty"`
-	RecentPaths      []string `json:"recent_paths,omitempty"`
-	NotFoundPaths    []string `json:"not_found_paths,omitempty"`
-	Volume           *float64 `json:"volume,omitempty"`
-	AppleToken       string   `json:"apple_media_user_token,omitempty"`
-	AppleStorefront  int      `json:"apple_storefront"`
-	AIMode           string   `json:"ai_mode,omitempty"`
-	AIBaseURL        string   `json:"ai_base_url,omitempty"`
-	AIModel          string   `json:"ai_model,omitempty"`
-	AIAPIKey         string   `json:"ai_api_key,omitempty"`
-	CustomPython     string   `json:"custom_python,omitempty"`
-	LibPageSize      int      `json:"lib_page_size,omitempty"`
-	CloudyAuth       bool     `json:"cloudy_auth,omitempty"` // 借用 Cloudy 的网易云登录态（默认关）
-	DownloadSources  []string `json:"download_sources,omitempty"`
+	QueueConcurrency   int      `json:"queue_concurrency"`
+	QueueKeepGoing     *bool    `json:"queue_keep_going,omitempty"`
+	LibFolders         []string `json:"lib_folders,omitempty"`
+	Appearance         int      `json:"appearance"`
+	AccentID           string   `json:"accent_id,omitempty"`
+	RecentPaths        []string `json:"recent_paths,omitempty"`
+	NotFoundPaths      []string `json:"not_found_paths,omitempty"`
+	Volume             *float64 `json:"volume,omitempty"`
+	AppleToken         string   `json:"apple_media_user_token,omitempty"`
+	AppleStorefront    int      `json:"apple_storefront"`
+	AIMode             string   `json:"ai_mode,omitempty"`
+	AIBaseURL          string   `json:"ai_base_url,omitempty"`
+	AIModel            string   `json:"ai_model,omitempty"`
+	AIAPIKey           string   `json:"ai_api_key,omitempty"`
+	CustomPython       string   `json:"custom_python,omitempty"`
+	LibPageSize        int      `json:"lib_page_size,omitempty"`
+	CloudyAuth         bool     `json:"cloudy_auth,omitempty"` // 借用 Cloudy 的网易云登录态（默认关）
+	DownloadSources    []string `json:"download_sources,omitempty"`
+	EnvBannerDismissed bool     `json:"env_banner_dismissed,omitempty"`
 }
 
 func prefsPath() string {
@@ -525,6 +527,7 @@ func (a *app) loadPrefs() {
 	a.setCustomPython = strings.TrimSpace(up.CustomPython)
 	a.setCloudyAuth = up.CloudyAuth
 	a.setDownloadSources = normalizeDownloadSources(up.DownloadSources)
+	a.envBannerDismissed = up.EnvBannerDismissed
 	if key, migrate, err := unprotectSecret(up.AIAPIKey); err == nil {
 		a.setAIAPIKey = key
 		if migrate && key != "" {
@@ -605,24 +608,25 @@ func (a *app) savePrefs() {
 		aiModeStr = "custom"
 	}
 	up := userPrefs{
-		QueueConcurrency: a.queueConcurrency,
-		QueueKeepGoing:   &kg,
-		LibFolders:       a.libFolders,
-		Appearance:       a.appearance,
-		AccentID:         a.accentID,
-		RecentPaths:      rpaths,
-		NotFoundPaths:    nfPaths,
-		Volume:           &vol,
-		AppleToken:       strings.TrimSpace(a.setAppleToken),
-		AppleStorefront:  a.setAppleStorefront,
-		AIMode:           aiModeStr,
-		AIBaseURL:        strings.TrimSpace(a.setAIBaseURL),
-		AIModel:          strings.TrimSpace(a.setAIModel),
-		AIAPIKey:         encAIKey,
-		CustomPython:     strings.TrimSpace(a.setCustomPython),
-		LibPageSize:      a.pageSize(),
-		CloudyAuth:       a.setCloudyAuth,
-		DownloadSources:  normalizeDownloadSources(a.setDownloadSources),
+		QueueConcurrency:   a.queueConcurrency,
+		QueueKeepGoing:     &kg,
+		LibFolders:         a.libFolders,
+		Appearance:         a.appearance,
+		AccentID:           a.accentID,
+		RecentPaths:        rpaths,
+		NotFoundPaths:      nfPaths,
+		Volume:             &vol,
+		AppleToken:         strings.TrimSpace(a.setAppleToken),
+		AppleStorefront:    a.setAppleStorefront,
+		AIMode:             aiModeStr,
+		AIBaseURL:          strings.TrimSpace(a.setAIBaseURL),
+		AIModel:            strings.TrimSpace(a.setAIModel),
+		AIAPIKey:           encAIKey,
+		CustomPython:       strings.TrimSpace(a.setCustomPython),
+		LibPageSize:        a.pageSize(),
+		CloudyAuth:         a.setCloudyAuth,
+		DownloadSources:    normalizeDownloadSources(a.setDownloadSources),
+		EnvBannerDismissed: a.envBannerDismissed,
 	}
 	if data, err := json.MarshalIndent(up, "", "  "); err == nil {
 		_ = os.WriteFile(p, data, 0o644)
