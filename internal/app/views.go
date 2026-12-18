@@ -73,9 +73,17 @@ func (a *app) view(c *ui.Context) {
 		main.Children(func() {
 			// Keyed by a.page so Cloudy's pageMotion animates every page transition smoothly.
 			// Non-editor scrollable pages start below the 46px titlebar strip so scrolled content never overlaps _ □ ×.
+			editorFull := a.page == pageEditor && a.edFile != "" && len(a.edLines) > 0
+			showEnvBanner := !a.settingsOpen && a.envChecked && !a.envInfo.Ready && !editorFull
+			const (
+				envBannerGapTop = 4
+				envBannerHeight = 44
+			)
 			pageTop := float32(buttonsHeight)
-			if a.page == pageEditor && a.edFile != "" && len(a.edLines) > 0 {
+			if editorFull {
 				pageTop = 0
+			} else if showEnvBanner {
+				pageTop = float32(buttonsHeight + envBannerGapTop + envBannerHeight)
 			}
 			page := ui.Box(c.Key(a.page)).Absolute().Top(pageTop).Left(0).Right(0).Bottom(0)
 			a.pageMotion(page)
@@ -100,8 +108,8 @@ func (a *app) view(c *ui.Context) {
 				}
 			})
 
-			if !a.settingsOpen && a.envChecked && !a.envInfo.Ready {
-				banner := ui.Row(c.Key("env-setup-banner")).Absolute().Top(buttonsHeight + 4).Left(38).Right(38).Height(44).
+			if showEnvBanner {
+				banner := ui.Row(c.Key("env-setup-banner")).Absolute().Top(buttonsHeight + envBannerGapTop).Left(38).Right(38).Height(envBannerHeight).
 					PaddingX(16).Radius(12).Gap(10).AlignItems(ui.Center).Background(p.warnBg)
 				banner.Draw(func(pt *ui.Painter, r ui.Rect) { pt.Stroke(r, p.warn.Alpha(0.35), 12, 1) })
 				banner.Children(func() {
@@ -128,7 +136,7 @@ func (a *app) view(c *ui.Context) {
 			}
 
 			// Top drag bar on non-editor pages (Editor's own top toolbar already has DragWindow on empty space)
-			if a.page != pageEditor || a.edFile == "" || len(a.edLines) == 0 {
+			if !editorFull {
 				ui.Box(c.Key("top-drag")).Absolute().Top(0).Left(0).Right(0).Height(buttonsHeight).DragWindow()
 			}
 
@@ -160,7 +168,11 @@ func (a *app) view(c *ui.Context) {
 				}
 			}
 			if a.toast != "" && !a.settingsOpen {
-				wrap := ui.Row(c.Key("global-toast-wrap")).Absolute().Top(54).Left(0).Right(0).AlignItems(ui.Center).PassThrough()
+				toastTop := float32(54)
+				if showEnvBanner {
+					toastTop = float32(buttonsHeight + envBannerGapTop + envBannerHeight + 8)
+				}
+				wrap := ui.Row(c.Key("global-toast-wrap")).Absolute().Top(toastTop).Left(0).Right(0).AlignItems(ui.Center).PassThrough()
 				wrap.Transition(ui.ElementTransition{Animation: &motionToast,
 					Enter: &ui.Motion{Y: -8, Opacity: 0, Scale: 0.97}})
 				wrap.Children(func() {
